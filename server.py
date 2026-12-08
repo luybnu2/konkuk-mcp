@@ -109,6 +109,7 @@ import time
 from urllib.parse import urlencode
 
 FORM_HEADERS = {"X-Requested-With": "XMLHttpRequest",
+                "Origin": "https://kuis.konkuk.ac.kr", "Referer": "https://kuis.konkuk.ac.kr/index.do",
                 "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}
 
 KUIS = "https://kuis.konkuk.ac.kr"
@@ -155,7 +156,8 @@ def _login():
         raise RuntimeError("학교에서 OTP 추가 인증을 요구했어요. 자동 로그인을 할 수 없어요.")
     info = _kuis_post(c, "/Main/onLoad.do").get("dmUserInfo") or {}
     if info.get("LOGIN_FG") != "Y" or not info.get("USER_ID"):
-        raise RuntimeError("학사정보시스템 로그인에 실패했어요. 아이디/비밀번호를 확인하세요.")
+        snippet = r.text.replace(pw, "***")[:600]
+        raise RuntimeError(f"학사정보시스템 로그인 실패. 로그인 응답({r.status_code}): {snippet}")
     _session.update(client=c, std_no=info["USER_ID"], at=time.time())
 
 
