@@ -171,7 +171,46 @@ def _kuis(path, menu_key, dm=None, params=None):
     raise RuntimeError("학사정보시스템 요청에 실패했어요.")
 
 
+def _safe(fn):
+    """에러가 나도 서버가 죽지 않고, 원인을 글자로 돌려주게 합니다."""
+    import functools, traceback
+
+    @functools.wraps(fn)
+    def wrap(*a, **k):
+        try:
+            return fn(*a, **k)
+        except Exception as e:
+            pw = os.environ.get("KUIS_PW") or "\0"
+            tb = traceback.format_exc().replace(pw, "***")[-1200:]
+            return {"오류": f"{type(e).__name__}: {str(e).replace(pw, '***')}", "상세": tb}
+    return wrap
+
+
 @mcp.tool()
+def kuis_diagnose() -> dict:
+    """[점검용] 학사정보시스템 로그인 과정을 단계별로 확인합니다."""
+    uid, pw = os.environ.get("KUIS_ID", ""), os.environ.get("KUIS_PW", "")
+    out = {"아이디설정됨": bool(uid), "비번설정됨": bool(pw)}
+    try:
+        c = httpx.Client(headers=HEADERS, follow_redirects=True)
+        r0 = c.get(KUIS + "/index.do", timeout=20)
+        out["접속"] = r0.status_code
+        r = c.post(KUIS + "/Login/login.do", timeout=20,
+                   headers={"X-Requested-With": "XMLHttpRequest"},
+                   data=list(KUIS_FIXED.items()) + [
+                       ("@d1#SINGLE_ID", uid), ("@d1#PWD", pw), ("@d1#default.locale", "ko"),
+                       ("@d#", "@d1#"), ("@d1#", "dsParam"), ("@d1#tp", "dm")])
+        out["로그인응답코드"] = r.status_code
+        out["로그인응답"] = r.text.replace(pw or "\0", "***")[:800]
+        info = _kuis_post(c, "/Main/onLoad.do").get("dmUserInfo") or {}
+        out["로그인여부"] = info.get("LOGIN_FG")
+    except Exception as e:
+        out["오류"] = f"{type(e).__name__}: {str(e).replace(pw or chr(0), '***')}"
+    return out
+
+
+@mcp.tool()
+@_safe
 def get_graduation_status() -> dict:
     """[내 정보] 졸업 시뮬레이션: 학점, 평점, 이수구분별 기준/취득/잔여 학점."""
     _kuis("/GrdtStdSimul_V2/load.do", "1170201")
@@ -195,6 +234,7 @@ def get_graduation_status() -> dict:
 
 
 @mcp.tool()
+@_safe
 def get_semester_grades(year: int, semester: str = "2학기") -> dict:
     """[내 정보] 특정 학기 성적. semester: 1학기 / 2학기 / 하계 / 동계"""
     if semester not in SHTM:
@@ -214,18 +254,22 @@ def get_semester_grades(year: int, semester: str = "2학기") -> dict:
 
 
 @mcp.tool()
+@_safe
 def get_all_grades(start_year: int = 2024) -> list[dict]:
     """[내 정보] 입학부터 지금까지 학기별 성적 전체 (계절학기 포함)."""
     out = []
     for y in range(start_year, int(time.strftime("%Y")) + 1):
         for sem in ["1학기", "하계", "2학기", "동계"]:
             g = get_semester_grades(y, sem)
+            if "오류" in g:
+                return [g]
             if g["과목"]:
                 out.append(g)
     return out
 
 
 @mcp.tool()
+@_safe
 def get_timetable(year: int = 0, semester: str = "") -> list[dict]:
     """[내 정보] 개인 강의시간표. 비워두면 이번 학기."""
     load = _kuis("/CourPersonalTimetableInq/load.do", "1130509")
