@@ -246,8 +246,13 @@ def get_semester_grades(year: int, semester: str = "2학기") -> dict:
     """[내 정보] 특정 학기 성적. semester: 1학기 / 2학기 / 하계 / 동계"""
     if semester not in SHTM:
         raise ValueError(f"semester는 {list(SHTM)} 중 하나예요.")
-    _kuis("/GradNowShtmGradeInq/load.do", "1140302")
-    res = _kuis("/GradNowShtmGradeInq/find.do", "1140302", "dmParam",
+    # 정규학기와 계절학기는 학교 메뉴가 달라요.
+    if semester in ("하계", "동계"):
+        prog, menu = "GradSeasonGradeInq", "1140316"
+    else:
+        prog, menu = "GradNowShtmGradeInq", "1140302"
+    _kuis(f"/{prog}/load.do", menu)
+    res = _kuis(f"/{prog}/find.do", menu, "dmParam",
                 {"curDate": time.strftime("%Y%m%d"), "basiYy": year,
                  "basiShtm": SHTM[semester], "stdNo": _session["std_no"]})
     rows = [{"과목": r.get("TYPL_KOR_NM"), "이수구분": r.get("POBT_NM"), "학점": r.get("PNT"),
