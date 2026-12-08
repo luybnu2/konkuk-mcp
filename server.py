@@ -25,7 +25,9 @@ BOARDS: dict[str, tuple[str, int]] = {
     "일반": ("konkuk", 238),
 }
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (personal MCP connector)"}
+# 학교 서버가 일반 브라우저가 아니면 로그인을 거부해서, 크롬 브라우저 정보를 씁니다.
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                         "(KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"}
 
 mcp = MCPServer(
     name="konkuk",
