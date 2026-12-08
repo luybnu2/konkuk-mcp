@@ -1,3 +1,13 @@
+"""
+건국대 MCP 커넥터
+- 1단계: 건국대 홈페이지 공개 공지사항 (학사/장학/일반)
+- 2단계: 학사정보시스템 내 정보 조회 (졸업요건, 학기별 성적, 시간표) - 조회만 함
+
+환경변수 (Render에서 설정)
+  KUIS_ID, KUIS_PW : 학사정보시스템 아이디/비밀번호
+  MCP_SECRET       : 접속 주소를 /mcp-<값> 으로 숨기는 비밀값
+"""
+
 import os
 import sys
 import xml.etree.ElementTree as ET
@@ -8,7 +18,8 @@ from mcp.server.mcpserver import MCPServer
 
 BASE = "https://www.konkuk.ac.kr"
 
-BOARDS = {
+# 게시판: "이름": ("사이트", 게시판번호)
+BOARDS: dict[str, tuple[str, int]] = {
     "학사": ("konkuk", 234),
     "장학": ("konkuk", 235),
     "일반": ("konkuk", 238),
@@ -18,23 +29,25 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (personal MCP connector)"}
 
 mcp = MCPServer(
     name="konkuk",
-    instructions="건국대학교 홈페이지의 공개 공지사항(학사, 장학, 일반)을 조회합니다.",
+    instructions="건국대학교 공지사항(공개)과, 사용자 본인의 학사정보시스템 정보(졸업요건, 성적, 시간표)를 조회만 합니다.",
 )
 
 
-def _fetch(url):
+def _fetch(url: str) -> str:
     r = httpx.get(url, headers=HEADERS, timeout=15, follow_redirects=True)
     r.raise_for_status()
     return r.text
 
 
-def parse_rss(xml_text):
+def parse_rss(xml_text: str) -> list[dict]:
+    """RSS 글자를 받아 공지 목록(제목, 날짜, 작성자, 링크)으로 바꿉니다."""
     root = ET.fromstring(xml_text.strip())
     items = []
     for it in root.iter("item"):
-        def get(tag):
+        def get(tag: str) -> str:
             el = it.find(tag)
             return (el.text or "").strip() if el is not None else ""
+
         link = get("link")
         if link.startswith("/"):
             link = BASE + link
@@ -55,12 +68,18 @@ def list_boards() -> list[str]:
 
 @mcp.tool()
 def get_notices(board: str = "학사", limit: int = 10, keyword: str = "") -> list[dict]:
-    """건국대 게시판(학사/장학/일반)의 최근 공지를 가져옵니다. keyword를 넣으면 제목으로 거릅니다."""
+    """건국대 게시판의 최근 공지를 가져옵니다.
+
+    board: list_boards()에 나오는 게시판 이름
+    limit: 가져올 개수 (최대 50)
+    keyword: 제목에 이 단어가 들어간 글만 (비워두면 전체)
+    """
     if board not in BOARDS:
         raise ValueError(f"없는 게시판이에요. 가능한 값: {list(BOARDS)}")
     site, board_id = BOARDS[board]
     limit = max(1, min(limit, 50))
-    items = parse_rss(_fetch(f"{BASE}/bbs/{site}/{board_id}/rssList.do?row=50"))
+    xml_text = _fetch(f"{BASE}/bbs/{site}/{board_id}/rssList.do?row=50")
+    items = parse_rss(xml_text)
     if keyword:
         items = [i for i in items if keyword in i["title"]]
     return items[:limit]
@@ -68,7 +87,7 @@ def get_notices(board: str = "학사", limit: int = 10, keyword: str = "") -> li
 
 @mcp.tool()
 def get_notice_detail(url: str) -> str:
-    """공지 글 하나의 본문과 첨부파일 이름을 가져옵니다."""
+    """공지 글 하나의 본문을 텍스트로 가져옵니다. get_notices 결과의 url을 넣으세요."""
     if not url.startswith(BASE + "/bbs/"):
         raise ValueError("건국대 홈페이지 게시글 주소만 열 수 있어요.")
     soup = BeautifulSoup(_fetch(url), "html.parser")
@@ -82,20 +101,180 @@ def get_notice_detail(url: str) -> str:
     return text[:8000]
 
 
-def self_test():
+# ════════════════════════════════════════════════════════════
+# 2단계: 학사정보시스템(KUIS) — 내 계정으로 조회만 합니다.
+# Render 환경변수 KUIS_ID, KUIS_PW 가 있어야 동작해요.
+# ════════════════════════════════════════════════════════════
+import time
+
+KUIS = "https://kuis.konkuk.ac.kr"
+# 학사정보시스템 화면이 모든 요청에 자동으로 붙이는 고정값
+KUIS_FIXED = {
+    "Oe2Ue": "#9e4ki", "Le093": "e&*\biu", "AWeh_3": "W^_zie", "Hd,poi": "_qw3e4",
+    "EKf8_/": "Ajd%md", "WEh3m": "ekmf3", "rE\fje": "JDow871", "JKGhe8": "NuMoe6",
+    "_)e7me": "ne+3|q", "3kd3Nj": "Qnd@%1",
+}
+SHTM = {"1학기": "B01011", "2학기": "B01012", "하계": "B01014", "동계": "B01015"}
+SHTM_NAME = {v: k for k, v in SHTM.items()}
+
+_session = {"client": None, "std_no": None, "at": 0.0}
+
+
+def _kuis_post(client, path, menu_key="", dm=None, params=None):
+    data = list(KUIS_FIXED.items())
+    if menu_key:
+        data.append(("_AUTH_MENU_KEY", menu_key))
+    if dm:
+        for k, v in (params or {}).items():
+            data.append((f"@d1#{k}", str(v)))
+        data += [("@d#", "@d1#"), ("@d1#", dm), ("@d1#tp", "dm")]
+    r = client.post(KUIS + path, data=data, timeout=20,
+                    headers={"X-Requested-With": "XMLHttpRequest"})
+    r.raise_for_status()
+    return r.json()
+
+
+def _login():
+    uid, pw = os.environ.get("KUIS_ID"), os.environ.get("KUIS_PW")
+    if not uid or not pw:
+        raise RuntimeError("서버에 KUIS_ID / KUIS_PW 환경변수가 없어요.")
+    c = httpx.Client(headers=HEADERS, follow_redirects=True)
+    c.get(KUIS + "/index.do", timeout=20)
+    r = c.post(KUIS + "/Login/login.do", timeout=20,
+               headers={"X-Requested-With": "XMLHttpRequest"},
+               data=list(KUIS_FIXED.items()) + [
+                   ("@d1#SINGLE_ID", uid), ("@d1#PWD", pw), ("@d1#default.locale", "ko"),
+                   ("@d#", "@d1#"), ("@d1#", "dsParam"), ("@d1#tp", "dm")])
+    if "otp" in r.text.lower():
+        raise RuntimeError("학교에서 OTP 추가 인증을 요구했어요. 자동 로그인을 할 수 없어요.")
+    info = _kuis_post(c, "/Main/onLoad.do").get("dmUserInfo") or {}
+    if info.get("LOGIN_FG") != "Y" or not info.get("USER_ID"):
+        raise RuntimeError("학사정보시스템 로그인에 실패했어요. 아이디/비밀번호를 확인하세요.")
+    _session.update(client=c, std_no=info["USER_ID"], at=time.time())
+
+
+def _kuis(path, menu_key, dm=None, params=None):
+    """로그인 세션을 재사용하고, 만료됐으면 다시 로그인해서 요청합니다."""
+    for attempt in range(2):
+        if _session["client"] is None or time.time() - _session["at"] > 90 * 60:
+            _login()
+        try:
+            res = _kuis_post(_session["client"], path, menu_key, dm, params)
+            if "ERRMSGINFO" in res and attempt == 0:
+                _session["client"] = None
+                continue
+            return res
+        except (httpx.HTTPError, ValueError):
+            if attempt == 1:
+                raise
+            _session["client"] = None
+    raise RuntimeError("학사정보시스템 요청에 실패했어요.")
+
+
+@mcp.tool()
+def get_graduation_status() -> dict:
+    """[내 정보] 졸업 시뮬레이션: 학점, 평점, 이수구분별 기준/취득/잔여 학점."""
+    _kuis("/GrdtStdSimul_V2/load.do", "1170201")
+    std = _session["std_no"]
+    base = _kuis("/GrdtStdSimul_V2/findSearch.do", "1170201", "dmParam",
+                 {"stdNo": std, "useGrd": 0, "userId": std})
+    s = (base.get("DS_GRDTSTD") or [{}])[0]
+    sim = _kuis("/GrdtStdSimul_V2/findSearch2.do", "1170201", "dmParam2",
+                {"stdNo": std, "corsYy": s.get("CORS_YY"), "shregCd": s.get("SHREG_CD"),
+                 "mjGrdtCond": s.get("MJ_GRDT_COND")})
+    return {
+        "학과": s.get("DEPT_NM"), "학년": s.get("SHYR"), "등록학기수": s.get("REG_SHTM_CNT"),
+        "총취득학점": s.get("ACQ_PNT"), "총평점평균": s.get("AVG_MRKS"),
+        "이수구분별": [
+            {"전공구분": r["MJ_DIV_NM"], "이수구분": r["POBT_DIV_NM"], "기준": r["COND_PNT"],
+             "취득": r["SUM_PNT"], "잔여": r["RMD_PNT"]}
+            for r in sim.get("DS_SIMUL1", [])
+        ],
+        "참고": "취득 학점에는 이번 학기 수강신청 학점이 포함돼요.",
+    }
+
+
+@mcp.tool()
+def get_semester_grades(year: int, semester: str = "2학기") -> dict:
+    """[내 정보] 특정 학기 성적. semester: 1학기 / 2학기 / 하계 / 동계"""
+    if semester not in SHTM:
+        raise ValueError(f"semester는 {list(SHTM)} 중 하나예요.")
+    _kuis("/GradNowShtmGradeInq/load.do", "1140302")
+    res = _kuis("/GradNowShtmGradeInq/find.do", "1140302", "dmParam",
+                {"curDate": time.strftime("%Y%m%d"), "basiYy": year,
+                 "basiShtm": SHTM[semester], "stdNo": _session["std_no"]})
+    rows = [{"과목": r.get("TYPL_KOR_NM"), "이수구분": r.get("POBT_NM"), "학점": r.get("PNT"),
+             "등급": r.get("CALCU_GRD"), "평점": r.get("CALCU_MRK"), "교수": r.get("KOR_NM")}
+            for r in res.get("DS_GRADEOFSTUDENT", [])]
+    graded = [r for r in rows if isinstance(r["평점"], (int, float)) and r["등급"] not in ("P", "NP")]
+    pnt = sum(r["학점"] for r in graded)
+    gpa = round(sum(r["평점"] * r["학점"] for r in graded) / pnt, 2) if pnt else None
+    return {"학기": f"{year} {semester}", "과목": rows, "평점평균(계산)": gpa,
+            "비고": None if rows else "성적이 없거나 아직 공개 전이에요."}
+
+
+@mcp.tool()
+def get_all_grades(start_year: int = 2024) -> list[dict]:
+    """[내 정보] 입학부터 지금까지 학기별 성적 전체 (계절학기 포함)."""
+    out = []
+    for y in range(start_year, int(time.strftime("%Y")) + 1):
+        for sem in ["1학기", "하계", "2학기", "동계"]:
+            g = get_semester_grades(y, sem)
+            if g["과목"]:
+                out.append(g)
+    return out
+
+
+@mcp.tool()
+def get_timetable(year: int = 0, semester: str = "") -> list[dict]:
+    """[내 정보] 개인 강의시간표. 비워두면 이번 학기."""
+    load = _kuis("/CourPersonalTimetableInq/load.do", "1130509")
+    if not year or not semester:
+        cur = (load.get("DS_SCOMSCHEDULEINQ") or [{}])[0]
+        year = year or int(cur.get("BASI_YY", time.strftime("%Y")))
+        code = cur.get("BASI_SHTM", "B01012")
+    else:
+        code = SHTM[semester]
+    res = _kuis("/CourPersonalTimetableInq/find.do", "1130509", "dmParam",
+                {"argLtYy": year, "argLtShtm": code, "argStdNo": _session["std_no"]})
+    days = {"MON": "월", "TUE": "화", "WED": "수", "THU": "목", "FRI": "금", "SAT": "토"}
+    out = []
+    for r in res.get("DS_PERSONAL", []):
+        for k, d in days.items():
+            if r.get(k):
+                out.append({"요일": d, "교시": (r.get("FRTOTIME") or "").replace("\n", " "),
+                            "수업": r[k].replace("\n", " / ")})
+    return out
+
+
+def self_test() -> None:
     print("게시판:", list_boards())
     for board in BOARDS:
-        print(f"\n[{board}] 최근 공지 3개")
-        notices = get_notices(board, limit=3)
+        print(f"\n[{board}] 최근 공지 5개")
+        notices = get_notices(board, limit=5)
         for n in notices:
-            print(f" - {n['date']} | {n['title']}")
+            print(f" - {n['date']} | {n['title']}\n   {n['url']}")
         if notices:
-            print("   본문:", get_notice_detail(notices[0]["url"])[:150].replace("\n", " "))
+            print("\n첫 글 본문 앞부분:")
+            print(get_notice_detail(notices[0]["url"])[:300])
+
+
+def kuis_test():
+    import json
+    print(json.dumps(get_graduation_status(), ensure_ascii=False, indent=1)[:1500])
+    print(json.dumps(get_semester_grades(2025, "2학기"), ensure_ascii=False, indent=1)[:800])
+    print(json.dumps(get_timetable(), ensure_ascii=False, indent=1)[:800])
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "test":
         self_test()
+    elif len(sys.argv) > 1 and sys.argv[1] == "kuis":
+        kuis_test()
     else:
         port = int(os.environ.get("PORT", "8000"))
-        mcp.run(transport="streamable-http", host="0.0.0.0", port=port, stateless_http=True)
+        # 내 성적이 담긴 서버라, 비밀 주소로만 접속되게 합니다.
+        secret = os.environ.get("MCP_SECRET", "")
+        path = f"/mcp-{secret}" if secret else "/mcp"
+        mcp.run(transport="streamable-http", host="0.0.0.0", port=port,
+                stateless_http=True, streamable_http_path=path)
