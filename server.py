@@ -288,13 +288,31 @@ def get_timetable(year: int = 0, semester: str = "") -> list[dict]:
         code = SHTM[semester]
     res = _kuis("/CourPersonalTimetableInq/find.do", "1130509", "dmParam",
                 {"argLtYy": year, "argLtShtm": code, "argStdNo": _session["std_no"]})
+    import re
     days = {"MON": "월", "TUE": "화", "WED": "수", "THU": "목", "FRI": "금", "SAT": "토"}
-    out = []
+    slots = []  # (요일, 시작, 끝, 수업)
     for r in res.get("DS_PERSONAL", []):
+        m = re.search(r"(\d{1,2}:\d{2})\s*~\s*(\d{1,2}:\d{2})", r.get("FRTOTIME") or "")
+        if not m:
+            continue
         for k, d in days.items():
             if r.get(k):
-                out.append({"요일": d, "교시": (r.get("FRTOTIME") or "").replace("\n", " "),
-                            "수업": r[k].replace("\n", " / ")})
+                slots.append((d, m.group(1).zfill(5), m.group(2).zfill(5), r[k].strip()))
+    # 같은 요일·같은 수업이 이어지면 한 덩어리로 합칩니다.
+    order = list(days.values())
+    slots.sort(key=lambda x: (order.index(x[0]), x[1]))
+    merged = []
+    for d, st, en, cls in slots:
+        if merged and merged[-1][0] == d and merged[-1][3] == cls and merged[-1][2] == st:
+            merged[-1][2] = en
+        else:
+            merged.append([d, st, en, cls])
+    out = []
+    for d, st, en, cls in merged:
+        name, _, rest = cls.partition("\n")
+        room, _, prof = rest.strip("() ").partition("/")
+        out.append({"요일": d, "시간": f"{st}~{en}", "과목": name.strip(),
+                    "강의실": room.strip(), "교수": prof.strip()})
     return out
 
 
