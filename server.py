@@ -106,6 +106,10 @@ def get_notice_detail(url: str) -> str:
 # Render 환경변수 KUIS_ID, KUIS_PW 가 있어야 동작해요.
 # ════════════════════════════════════════════════════════════
 import time
+from urllib.parse import urlencode
+
+FORM_HEADERS = {"X-Requested-With": "XMLHttpRequest",
+                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}
 
 KUIS = "https://kuis.konkuk.ac.kr"
 # 학사정보시스템 화면이 모든 요청에 자동으로 붙이는 고정값
@@ -128,10 +132,15 @@ def _kuis_post(client, path, menu_key="", dm=None, params=None):
         for k, v in (params or {}).items():
             data.append((f"@d1#{k}", str(v)))
         data += [("@d#", "@d1#"), ("@d1#", dm), ("@d1#tp", "dm")]
-    r = client.post(KUIS + path, data=data, timeout=20,
-                    headers={"X-Requested-With": "XMLHttpRequest"})
+    r = client.post(KUIS + path, content=urlencode(data), timeout=20, headers=FORM_HEADERS)
     r.raise_for_status()
     return r.json()
+
+
+def _login_body(uid, pw):
+    return urlencode(list(KUIS_FIXED.items()) + [
+        ("@d1#SINGLE_ID", uid), ("@d1#PWD", pw), ("@d1#default.locale", "ko"),
+        ("@d#", "@d1#"), ("@d1#", "dsParam"), ("@d1#tp", "dm")])
 
 
 def _login():
@@ -141,10 +150,7 @@ def _login():
     c = httpx.Client(headers=HEADERS, follow_redirects=True)
     c.get(KUIS + "/index.do", timeout=20)
     r = c.post(KUIS + "/Login/login.do", timeout=20,
-               headers={"X-Requested-With": "XMLHttpRequest"},
-               data=list(KUIS_FIXED.items()) + [
-                   ("@d1#SINGLE_ID", uid), ("@d1#PWD", pw), ("@d1#default.locale", "ko"),
-                   ("@d#", "@d1#"), ("@d1#", "dsParam"), ("@d1#tp", "dm")])
+               headers=FORM_HEADERS, content=_login_body(uid, pw))
     if "otp" in r.text.lower():
         raise RuntimeError("학교에서 OTP 추가 인증을 요구했어요. 자동 로그인을 할 수 없어요.")
     info = _kuis_post(c, "/Main/onLoad.do").get("dmUserInfo") or {}
@@ -196,10 +202,7 @@ def kuis_diagnose() -> dict:
         r0 = c.get(KUIS + "/index.do", timeout=20)
         out["접속"] = r0.status_code
         r = c.post(KUIS + "/Login/login.do", timeout=20,
-                   headers={"X-Requested-With": "XMLHttpRequest"},
-                   data=list(KUIS_FIXED.items()) + [
-                       ("@d1#SINGLE_ID", uid), ("@d1#PWD", pw), ("@d1#default.locale", "ko"),
-                       ("@d#", "@d1#"), ("@d1#", "dsParam"), ("@d1#tp", "dm")])
+                   headers=FORM_HEADERS, content=_login_body(uid, pw))
         out["로그인응답코드"] = r.status_code
         out["로그인응답"] = r.text.replace(pw or "\0", "***")[:800]
         info = _kuis_post(c, "/Main/onLoad.do").get("dmUserInfo") or {}
