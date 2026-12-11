@@ -255,7 +255,8 @@ def get_semester_grades(year: int, semester: str = "2학기") -> dict:
     res = _kuis(f"/{prog}/find.do", menu, "dmParam",
                 {"curDate": time.strftime("%Y%m%d"), "basiYy": year,
                  "basiShtm": SHTM[semester], "stdNo": _session["std_no"]})
-    rows = [{"과목": r.get("TYPL_KOR_NM"), "이수구분": r.get("POBT_NM"), "학점": r.get("PNT"),
+    rows = [{"과목": r.get("TYPL_KOR_NM"), "과목번호": r.get("SBJT_ID"), "학수번호": r.get("HAKSU_ID"),
+             "이수구분": r.get("POBT_NM"), "학점": r.get("PNT"),
              "등급": r.get("CALCU_GRD"), "평점": r.get("CALCU_MRK"), "교수": r.get("KOR_NM")}
             for r in res.get("DS_GRADEOFSTUDENT", [])]
     graded = [r for r in rows if isinstance(r["평점"], (int, float)) and r["등급"] not in ("P", "NP")]
@@ -319,6 +320,36 @@ def get_timetable(year: int = 0, semester: str = "") -> list[dict]:
         out.append({"요일": d, "시간": f"{st}~{en}", "과목": name.strip(),
                     "강의실": room.strip(), "교수": prof.strip()})
     return out
+
+
+@mcp.tool()
+@_safe
+def get_syllabus(subject_no: str, year: int = 0, semester: str = "") -> dict:
+    """[내 정보] 강의계획서: 성적 반영 비율, 평가방식, 교재, 주차별 계획.
+    subject_no: 과목번호 4자리 (예: 디지털통상론 4101). 비워두면 이번 학기."""
+    load = _kuis("/CourLecturePlanInqNew/load.do", "1130310")
+    cur = (load.get("DS_SCOMSCHEDULEINQ") or [{}])[0]
+    year = year or int(cur.get("BASI_YY", time.strftime("%Y")))
+    code = SHTM[semester] if semester else cur.get("BASI_SHTM", "B01012")
+    res = _kuis("/CourLecturePlanInqNew/find.do", "1130310", "dmParam",
+                {"argLtYy": year, "argLtShtm": code, "argSbjtId": subject_no, "argCorsKorNm": ""})
+    plan = (res.get("DS_COURLECTUREPLAN") or [{}])[0]
+    ev = (res.get("DS_LECTUREOPEN") or [{}])[0]
+    weights = {"출석": ev.get("ATND_RATE"), "중간고사": ev.get("MEXM_RATE"),
+               "기말고사": ev.get("FLEXM_RATE"), "과제": ev.get("RPRT_RATE")}
+    for i in range(1, 6):
+        if ev.get(f"ETC{i}_RATE"):
+            weights[ev.get(f"ETC{i}_NM") or f"기타{i}"] = ev[f"ETC{i}_RATE"]
+    return {
+        "과목": plan.get("CORS_KOR_NM"), "교수": plan.get("KOR_NM"), "이메일": plan.get("EMAIL"),
+        "평가방식": {"C03001": "상대평가", "C03002": "절대평가"}.get(ev.get("APPR_MTHD_CD"), ev.get("APPR_MTHD_CD")),
+        "성적반영비율(%)": {k: v for k, v in weights.items() if v},
+        "출석비고": ev.get("ATND_REMK"),
+        "강의안내": (plan.get("LECTURE_NOTE") or "").strip()[:1500],
+        "교재": [b.get("BOOK_NM") for b in res.get("DS_BOOK", [])],
+        "주차별": [f'{w.get("WEEK_NO")}주: {w.get("THEME") or ""} - {(w.get("LT_CTNT") or "").strip()}'
+                   for w in res.get("DS_WEEKPLAN", [])],
+    }
 
 
 def self_test() -> None:
